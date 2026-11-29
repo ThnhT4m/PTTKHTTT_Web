@@ -58,7 +58,7 @@ export function errorHandler(err, req, res, next) {
   }
   if (status >= 500) {
     console.error(err);
-    message = 'Có lỗi phía máy chủ.';
+    if (!(err instanceof AppError)) message = 'Có lỗi phía máy chủ.';
     details = undefined;
   }
   res

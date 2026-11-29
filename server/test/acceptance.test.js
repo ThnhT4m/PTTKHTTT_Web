@@ -15,6 +15,7 @@ process.env.DATABASE_URL = testUrl;
 process.env.JWT_SECRET = 'integration-test-secret-with-more-than-32-characters';
 process.env.NODE_ENV = 'test';
 process.env.PAYMENT_SANDBOX_ENABLED = 'true';
+process.env.PAYMENT_PROVIDER = 'SANDBOX';
 const appModule = await import('../src/app.js');
 const app = appModule.default || appModule.app;
 const { db } = await import('../src/db/knex.js');
@@ -980,4 +981,184 @@ test('M5: recheck deadline ở bước BOOKED; hết hạn phải rollback cả 
   } finally {
     await db.raw('DROP TRIGGER IF EXISTS test_expire_during_payment ON payments; DROP FUNCTION IF EXISTS test_expire_during_payment();');
   }
+});
+
+// QR tests use the same isolated PostgreSQL database as the acceptance suite.
+const { env: paymentEnv } = await import('../src/config/env.js');
+async function withSepay(run) {
+  const previous = { ...paymentEnv };
+  Object.assign(paymentEnv, {
+    paymentProvider: 'SEPAY', paymentBankBin: '970422', paymentBankName: 'MBBank',
+    paymentAccountNumber: '123456789', paymentAccountName: 'SPORTBOOKING TEST',
+    sepayWebhookApiKey: 'test-webhook-secret-at-least-32-characters',
+  });
+  try { await run(); } finally { Object.assign(paymentEnv, previous); }
+}
+let webhookSequence = 1000000;
+function webhookBody(payment, extra = {}) {
+  return { id: ++webhookSequence, gateway: 'MBBank', accountNumber: '123456789',
+    transferType: 'in', transferAmount: payment.amount, code: null,
+    content: `Chuyen khoan ${payment.transaction_code}`, ...extra };
+}
+const webhook = (body, secret = paymentEnv.sepayWebhookApiKey) => request(app)
+  .post('/api/payments/webhooks/sepay').set('Authorization', `Apikey ${secret}`).send(body);
+async function qrFixture() {
+  const booking = await hold(await futureSlot());
+  const payment = success(await api('post', '/payments/create').send({ booking_id: booking.id, method: 'BANK_TRANSFER' }));
+  return { booking, payment };
+}
+
+test('QR sandbox: tạo đồng thời dùng lại một payment, ảnh QR và kiểm tra quyền chủ đơn', async () => {
+  const booking = await hold(await futureSlot());
+  const attempts = await Promise.all(Array.from({ length: 3 }, () => api('post', '/payments/create')
+    .send({ booking_id: booking.id, method: 'BANK_TRANSFER' })));
+  const payment = success(attempts[0]);
+  assert.ok(attempts.every((r) => success(r).id === payment.id));
+  assert.match(payment.qr.image_url, /^data:image\/png;base64,/);
+  assert.equal(payment.sandbox_enabled, true);
+  assert.equal(payment.qr.content, payment.transaction_code);
+  assert.ok(payment.expires_at);
+  assert.equal((await api('get', `/payments/${payment.id}`, 'customer2')).status, 403);
+  assert.equal((await api('get', `/payments/${payment.id}`, 'manager1')).status, 403);
+  assert.equal((await request(app).get(`/api/payments/${payment.id}`)).status, 401);
+  assert.equal(success(await api('get', `/payments/${payment.id}`)).status, 'PENDING');
+  success(await api('post', '/payments/confirm').send({ transaction_code: payment.transaction_code }));
+  const paid = success(await api('get', `/payments/${payment.id}`));
+  assert.equal(paid.status, 'PAID'); assert.equal(paid.booking_status, 'CONFIRMED'); assert.equal(paid.qr, null);
+});
+
+test('QR SePay: đúng số tiền/nội dung, không cho client xác nhận, callback lặp cập nhật đúng một lần', async () => withSepay(async () => {
+  const { booking, payment } = await qrFixture();
+  assert.equal(payment.provider, 'SEPAY'); assert.equal(payment.sandbox_enabled, false);
+  assert.match(payment.transaction_code, /^SB[A-F0-9]{32}$/);
+  const url = new URL(payment.qr.image_url);
+  assert.equal(url.hostname, 'img.vietqr.io');
+  assert.equal(url.searchParams.get('amount'), String(booking.total_amount));
+  assert.equal(url.searchParams.get('addInfo'), payment.transaction_code);
+  assert.equal((await api('post', '/payments/confirm').send({ transaction_code: payment.transaction_code })).status, 403);
+  const body = webhookBody(payment);
+  assert.equal((await webhook(body, 'invalid-secret')).status, 401);
+  assert.equal((await request(app).post('/api/payments/webhooks/sepay').send(body)).status, 401);
+  const responses = await Promise.all([webhook(body), webhook(body), webhook(body)]);
+  responses.forEach(success);
+  assert.equal(responses.filter((r) => r.body.data.duplicate).length, 2);
+  const stored = await db('payments').where({ id: payment.id }).first();
+  assert.equal(stored.status, 'PAID'); assert.equal(stored.provider_transaction_id, String(body.id));
+  assert.equal((await db('bookings').where({ id: booking.id }).first()).status, 'CONFIRMED');
+  assert.equal((await db('time_slots').where({ id: booking.time_slot_id }).first()).status, 'BOOKED');
+  assert.equal(Number((await db('audit_logs').where({ entity_id: payment.id, action: 'PAYMENT_CONFIRMED_SEPAY' }).count('* as n').first()).n), 1);
+  assert.equal(success(await webhook(webhookBody(payment))).result, 'REVIEW');
+  assert.equal((await db('payments').where({ id: payment.id }).first()).provider_transaction_id, String(body.id));
+}));
+
+test('QR SePay: sai tài khoản/ngân hàng/số tiền, tiền ra và nội dung mơ hồ không xác nhận đơn', async () => withSepay(async () => {
+  const { booking, payment } = await qrFixture();
+  for (const extra of [{ accountNumber: '999999' }, { gateway: 'OtherBank' },
+    { transferAmount: payment.amount - 1 }, { transferAmount: payment.amount + 1 }]) {
+    assert.equal(success(await webhook(webhookBody(payment, extra))).result, 'REVIEW');
+  }
+  assert.equal(success(await webhook(webhookBody(payment, { transferType: 'out' }))).result, 'IGNORED');
+  assert.equal(success(await webhook(webhookBody(payment, { content: `X${payment.transaction_code}` }))).result, 'IGNORED');
+  assert.equal(success(await webhook(webhookBody(payment, { content: `${payment.transaction_code} SB${'A'.repeat(32)}` }))).result, 'IGNORED');
+  assert.equal((await webhook(webhookBody(payment, { id: -1 }))).status, 400);
+  assert.equal((await db('payments').where({ id: payment.id }).first()).status, 'PENDING');
+  assert.equal((await db('bookings').where({ id: booking.id }).first()).status, 'PENDING');
+  assert.equal(success(await webhook(webhookBody(payment))).result, 'PAID');
+}));
+
+test('QR SePay: tiền đến sau hạn lưu đối soát, không chiếm sân của khách kế tiếp', async () => withSepay(async () => {
+  const { booking, payment } = await qrFixture();
+  await db('time_slots').where({ id: booking.time_slot_id })
+    .update({ held_until: db.raw("clock_timestamp() - interval '1 second'") });
+  const detail = success(await api('get', `/payments/${payment.id}`));
+  assert.equal(detail.expired, true); assert.equal(detail.qr, null);
+  assert.equal(success(await webhook(webhookBody(payment))).result, 'REVIEW');
+  assert.equal((await db('payments').where({ id: payment.id }).first()).status, 'PENDING');
+  await expireHolds();
+  const replacement = await hold({ id: booking.time_slot_id }, 'customer2');
+  assert.equal(success(await webhook(webhookBody(payment))).result, 'REVIEW');
+  assert.equal((await db('bookings').where({ id: replacement.id }).first()).status, 'PENDING');
+  assert.equal((await db('bookings').where({ id: booking.id }).first()).status, 'EXPIRED');
+  assert.equal((await db('time_slots').where({ id: booking.time_slot_id }).first()).status, 'HELD');
+}));
+
+test('QR SePay: id webhook không thể thanh toán hai đơn khác nhau', async () => withSepay(async () => {
+  const first = await qrFixture(), second = await qrFixture();
+  const body = webhookBody(first.payment);
+  const responses = await Promise.all([webhook(body), webhook(webhookBody(second.payment, { id: body.id }))]);
+  responses.forEach(success);
+  const rows = await db('payments').whereIn('id', [first.payment.id, second.payment.id]);
+  assert.equal(rows.filter((p) => p.status === 'PAID').length, 1);
+}));
+
+test('QR: thiếu cấu hình không tạo payment và không cho chọn phương thức chưa tích hợp', async () => withSepay(async () => {
+  const booking = await hold(await futureSlot());
+  assert.equal((await api('post', '/payments/create').send({ booking_id: booking.id, method: 'E_WALLET' })).status, 400);
+  paymentEnv.sepayWebhookApiKey = '';
+  assert.equal((await api('post', '/payments/create').send({ booking_id: booking.id, method: 'BANK_TRANSFER' })).status, 503);
+  assert.equal((await webhook({})).status, 503);
+  assert.equal((await db('payments').where({ booking_id: booking.id })).length, 0);
+}));
+
+test('QR SePay: hết hạn ngay khi BOOKED rollback settlement nhưng giữ webhook cần đối soát', async () => withSepay(async () => {
+  const { booking, payment } = await qrFixture();
+  const original = await db('time_slots').where({ id: booking.time_slot_id }).first();
+  await db.raw(`CREATE FUNCTION test_expire_during_qr() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      UPDATE time_slots SET held_until = clock_timestamp() - interval '1 second'
+      WHERE id = (SELECT time_slot_id FROM bookings WHERE id = NEW.booking_id);
+      RETURN NEW;
+    END; $$;
+    CREATE TRIGGER test_expire_during_qr BEFORE UPDATE ON payments
+    FOR EACH ROW WHEN (OLD.status = 'PENDING' AND NEW.status = 'PAID')
+    EXECUTE FUNCTION test_expire_during_qr();`);
+  try {
+    const body = webhookBody(payment);
+    assert.equal(success(await webhook(body)).result, 'REVIEW');
+    assert.equal((await db('payments').where({ id: payment.id }).first()).status, 'PENDING');
+    assert.equal((await db('bookings').where({ id: booking.id }).first()).status, 'PENDING');
+    const slot = await db('time_slots').where({ id: booking.time_slot_id }).first();
+    assert.equal(slot.status, 'HELD'); assert.equal(slot.held_until.getTime(), original.held_until.getTime());
+    assert.equal((await db('payment_webhook_events').where({ id: String(body.id) }).first()).result, 'REVIEW');
+  } finally {
+    await db.raw('DROP TRIGGER IF EXISTS test_expire_during_qr ON payments; DROP FUNCTION IF EXISTS test_expire_during_qr();');
+  }
+}));
+
+test('QR scan demo: mã là link có chữ ký, chỉ POST từ trang quét mới ghi tiền; quét lặp chỉ xác nhận một lần', async () => {
+  const { booking, payment } = await qrFixture();
+  const url = new URL(payment.qr.scan_url);
+  assert.equal(url.pathname, '/demo-payment');
+  const token = url.hash.slice(1);
+  assert.ok(token.length >= 80);
+  assert.equal((await db('payments').where({ id: payment.id }).first()).status, 'PENDING');
+  assert.equal((await request(app).get('/api/payments/sandbox/scan')).status, 401);
+  const responses = await Promise.all(Array.from({ length: 3 }, () => request(app)
+    .post('/api/payments/sandbox/scan').send({ token })));
+  for (const response of responses) {
+    const data = success(response);
+    assert.equal(data.status, 'PAID'); assert.equal(data.demo, true);
+    assert.equal(data.payment_id, payment.id);
+    assert.equal(data.customer_id, undefined);
+  }
+  assert.equal((await db('bookings').where({ id: booking.id }).first()).status, 'CONFIRMED');
+  assert.equal((await db('time_slots').where({ id: booking.time_slot_id }).first()).status, 'BOOKED');
+  assert.equal(Number((await db('audit_logs').where({ entity_id: payment.id, action: 'PAYMENT_CONFIRMED_SANDBOX' }).count('* as n').first()).n), 1);
+});
+
+test('QR scan demo: chặn mã giả, token đăng nhập, mã hết hạn và sandbox bị tắt', async () => {
+  const { booking, payment } = await qrFixture();
+  const token = new URL(payment.qr.scan_url).hash.slice(1);
+  const scan = (value) => request(app).post('/api/payments/sandbox/scan').send({ token: value });
+  assert.equal((await scan(token.slice(0, -12) + 'xxxxxxxxxxxx')).status, 400);
+  assert.equal((await scan(tokens.customer)).status, 400);
+  assert.equal((await request(app).post('/api/payments/sandbox/scan').send({})).status, 400);
+  const { sandboxScanUrl } = await import('../src/modules/payments/payments.qr.js');
+  const expired = new URL(sandboxScanUrl(payment, { held_until: new Date(Date.now() - 10000) })).hash.slice(1);
+  assert.equal((await scan(expired)).status, 410);
+  paymentEnv.paymentSandboxEnabled = false;
+  try { assert.equal((await scan(token)).status, 403); } finally { paymentEnv.paymentSandboxEnabled = true; }
+  await db('time_slots').where({ id: booking.time_slot_id }).update({ held_until: db.raw("clock_timestamp() - interval '1 second'") });
+  assert.equal((await scan(token)).status, 409);
+  assert.equal((await db('payments').where({ id: payment.id }).first()).status, 'PENDING');
 });

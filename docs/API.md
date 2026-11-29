@@ -227,7 +227,9 @@ Walk-in có thể bán ca đang diễn ra nếu chưa hết giờ; chuyển th�
 
 Complete chỉ từ CONFIRMED và `end_at <= now`; gọi lại đơn COMPLETED trả thành công. Slot vẫn BOOKED để giữ lịch sử. Extend tạo đơn EXTENSION trỏ `parent_booking_id`, chỉ chọn đúng ca liền kề cùng sân đang AVAILABLE; không tự gom nhiều ca hoặc bỏ qua ca bị chiếm. Mỗi đơn cần xác nhận hoàn thành riêng.
 
-## 4. Thanh toán sandbox — M5, M6
+## 4. Thanh toán QR — M5, M6
+
+Cập nhật: [PAYMENT_QR.md](PAYMENT_QR.md) mô tả đầy đủ QR, cấu hình SANDBOX/SEPAY, `GET /payments/:id`, webhook `/payments/webhooks/sepay`, khôi phục payment và đối soát ngoại lệ. Các ví dụ confirm bên dưới chỉ dành cho chế độ SANDBOX.
 
 | Method | Endpoint | Body |
 |---|---|---|
