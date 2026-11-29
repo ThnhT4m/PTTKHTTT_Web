@@ -17,5 +17,12 @@ export const env = {
   jwtSecret,
   jwtExpiresIn: process.env.JWT_EXPIRES_IN || '8h',
   clientOrigin: process.env.CLIENT_ORIGIN || 'http://localhost:5173',
-  paymentSandboxEnabled: process.env.PAYMENT_SANDBOX_ENABLED === 'true',
+  paymentSandboxEnabled: nodeEnv !== 'production' && process.env.PAYMENT_SANDBOX_ENABLED === 'true',
+  paymentProvider: process.env.PAYMENT_PROVIDER || 'SANDBOX',
+  paymentSandboxPublicUrl: process.env.PAYMENT_SANDBOX_PUBLIC_URL || process.env.CLIENT_ORIGIN || 'http://localhost:5173',
+  paymentBankBin: process.env.PAYMENT_BANK_BIN || '',
+  paymentBankName: process.env.PAYMENT_BANK_NAME || '',
+  paymentAccountNumber: process.env.PAYMENT_ACCOUNT_NUMBER || '',
+  paymentAccountName: process.env.PAYMENT_ACCOUNT_NAME || '',
+  sepayWebhookApiKey: process.env.SEPAY_WEBHOOK_API_KEY || '',
 };

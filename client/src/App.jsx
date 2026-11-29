@@ -5,6 +5,7 @@ import AuthPage from './pages/customer/AuthPage';
 import { VenuesPage, VenueDetailPage } from './pages/customer/Venues';
 import SchedulePage from './pages/customer/Schedule';
 import CheckoutPage from './pages/customer/Checkout';
+import DemoPaymentPage from './pages/customer/DemoPayment';
 import MyBookingsPage from './pages/customer/MyBookings';
 import ManagerVenuesPage from './pages/manager/Venues';
 import CounterPage from './pages/manager/Counter';
@@ -13,6 +14,7 @@ import AdminPage from './pages/admin/Admin';
 export default function App() {
   return (
     <Routes>
+      <Route path="/demo-payment" element={<DemoPaymentPage />} />
       <Route path="/login" element={<AuthPage />} />
       <Route path="/register" element={<AuthPage register />} />
       <Route element={<CustomerLayout />}>

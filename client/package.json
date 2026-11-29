@@ -19,7 +19,8 @@
     "ops:stop": "node scripts/operations/manage.mjs stop",
     "ops:status": "node scripts/operations/manage.mjs status",
     "ops:restart-backend": "node scripts/operations/manage.mjs restart-backend",
-    "ops:restart-frontend": "node scripts/operations/manage.mjs restart-frontend"
+    "ops:restart-frontend": "node scripts/operations/manage.mjs restart-frontend",
+    "test:payment:browser": "node tests/payment.real.mjs"
   },
   "dependencies": {
     "react": "^19.2.0",

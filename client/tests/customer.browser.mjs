@@ -63,7 +63,7 @@ export async function runCustomerChecks({ evaluate, until, visit, login, logout,
   const held = await api(`return (await api.get('/bookings/${bookingId}')).data`);
   assert.equal(held.status, 'PENDING'); assert.equal(held.held_until !== null, true);
   assert.equal((await api(`return (await api.get('/bookings/${bookingId}/history')).data.payments`)).length, 0);
-  assert.equal(await evaluate(`document.querySelector('.panel__body > button.button--primary').disabled`), true);
+  assert.equal(await evaluate(`!!document.querySelector('.panel__body > button.button--primary')`), false);
   await shot('task3-checkout-readonly');
   await visit(checkout, `!!document.querySelector('.badge--PENDING')`);
   assert.equal((await api(`return (await api.get('/bookings/${bookingId}')).data`)).held_until, held.held_until);

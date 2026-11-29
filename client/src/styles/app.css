@@ -2756,3 +2756,17 @@ summary:focus-visible { outline: 3px solid #176847; outline-offset: 3px; }
     scroll-behavior: auto !important;
   }
 }
+
+.payment-qr { display: grid; justify-items: center; gap: 12px; margin: 22px 0; }
+.payment-qr img { display: block; max-width: 100%; height: auto; background: white; border: 1px solid var(--border, #e4e9dd); border-radius: 12px; padding: 10px; }
+.payment-details dd { display: flex; align-items: center; justify-content: flex-end; gap: 6px; min-width: 0; overflow-wrap: anywhere; }
+.payment-details code { font-size: 12px; overflow-wrap: anywhere; }
+.payment-details .icon-button { flex-shrink: 0; }
+.payment-waiting { display: flex; align-items: center; justify-content: center; gap: 8px; color: var(--muted); font-size: 13px; margin: 18px 0; }
+.payment-actions { display: grid; gap: 10px; margin-top: 16px; }
+.demo-payment { min-height: 100dvh; display: grid; place-items: center; padding: 24px; background: var(--bg, #f6f8f4); }
+.demo-payment > .panel { width: min(100%, 480px); padding: 40px 24px; }
+.demo-payment h1 { font-size: 26px; margin: 20px 0 12px; }
+.demo-payment .chip { margin-bottom: 28px; }
+.demo-payment-success > svg { color: var(--green, #186c4d); }
+.demo-payment .demo-payment-amount { color: var(--green, #186c4d); font-size: 32px; font-weight: 700; }
